@@ -82,7 +82,7 @@ def fetch_month_all(yyyymm: str, page_size=100, new_energy_type=None, max_pages=
 
         added = 0
         for it in items:
-            sid = it.get("series_id") or (it.get("series_name"), it.get("brand_name"))
+            sid = it.get("series_id") or (it.get("series_name"), it.get("brand_name"), it.get("rank"))
             if sid in seen_ids:
                 continue
             seen_ids.add(sid)
@@ -100,10 +100,25 @@ def fetch_month_all(yyyymm: str, page_size=100, new_energy_type=None, max_pages=
             added += 1
 
         print(f"{yyyymm} offset={offset} -> 新增 {added} / 返回 {len(items)}，total={total}, has_more={has_more}")
-        if len(items) < page_size or has_more is False or (total and len(rows) >= total):
+
+        # Do not stop only because len(items) < page_size: the API can cap count internally
+        # (for example to 100), which would otherwise cause missing pages when page_size is 150.
+        if not items or has_more is False:
             break
 
-        offset += len(items)
+        next_offset = data.get("next_offset")
+        if not isinstance(next_offset, int):
+            next_offset = offset + len(items)
+
+        if total and next_offset >= total:
+            break
+
+        # safety guard for malformed responses to avoid infinite loops
+        if next_offset <= offset:
+            print(f"{yyyymm} offset did not advance ({offset} -> {next_offset}), stop pagination.")
+            break
+
+        offset = next_offset
         time.sleep(float(os.environ.get("DCD_THROTTLE_SECONDS", "0.6")))
 
     return rows
@@ -191,7 +206,7 @@ def main():
 
     # Resolve page_size robustly (handle empty secret)
     raw_ps = (os.environ.get("DCD_PAGE_SIZE") or "").strip()
-    page_size = int(raw_ps) if raw_ps.isdigit() else 150
+    page_size = int(raw_ps) if raw_ps.isdigit() else 100
 
     print(f"[CONFIG] From={email_from}, To_count={len(email_to_list)}, Provider={provider}")
     print(f"[CONFIG] Fetch range: {start_yyyymm} -> {end_yyyymm}, PageSize={page_size}, NE_type={new_energy_type or '全部'}")
